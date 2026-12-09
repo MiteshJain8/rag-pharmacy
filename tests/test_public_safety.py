@@ -145,7 +145,13 @@ def test_bare_drug_name_must_match_named_entry() -> None:
 
 
 @pytest.mark.asyncio
-async def test_bare_named_drug_returns_its_source(monkeypatch) -> None:
+@pytest.mark.parametrize("query", [
+    "Nialamide",
+    "Is Nialamide a safe drug?",
+    "Could you tell me about the risks of Nialamide?",
+    "Is Nialamide considered harmful?",
+])
+async def test_bare_named_drug_returns_its_source(monkeypatch, query) -> None:
     record = {
         "source_id": "cdsco-banned-20",
         "canonical_text": "Banned Drug Entry #20: Nialamide. | Gazette Notification",
@@ -166,10 +172,12 @@ async def test_bare_named_drug_returns_its_source(monkeypatch) -> None:
         RagService, "_sparse_search", staticmethod(lambda repository, queries: [record])
     )
     result = await RagService(Settings(groq_api_key="", cohere_api_key="")).query(
-        "Nialamide", 5, False
+        query, 5, False
     )
     assert [source["source_id"] for source in result.sources] == ["cdsco-banned-20"]
     assert "Nialamide" in result.answer
+    if query != "Nialamide":
+        assert "pharmacist or doctor" in result.answer
 
 
 def test_cdsco_selection_uses_drug_name_not_shared_gazette_text() -> None:

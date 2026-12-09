@@ -9,3 +9,7 @@ evaluation/results/
 build/
 *.egg-info/
 :memory:.ses
+.agents/
+.vscode/
+ENGINEERING_LOG.MD
+skills-lock.json

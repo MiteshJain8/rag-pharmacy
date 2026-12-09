@@ -26,6 +26,15 @@ CLINICAL_REQUEST = re.compile(
     r"treat my|diagnos(e|is))\b",
     re.IGNORECASE,
 )
+SAFETY_QUESTION = re.compile(
+    r"\b(safe(?:ty)?|dangerous|harmful|risks?|side effects?)\b", re.IGNORECASE
+)
+LOOKUP_FILLER = re.compile(
+    r"\b(?:is|are|was|were|can|could|would|you|me|please|tell|explain|about|"
+    r"anything|know|find|information|details|does|have|any|the|a|an|to|be|of|"
+    r"drug|medicine|medication|what|how|bad|good|considered|regarded)\b",
+    re.IGNORECASE,
+)
 DOMAIN_MARKER = re.compile(
     r"\b(cdsco|jan aushadhi|kendra|medicine|drug|tablet|capsule|gel|injection|"
     r"label|mg|mcg|pharmacy|ban(?:ned)?|PMBJK\d+)\b",
@@ -110,6 +119,10 @@ class RagService:
                 sources=[],
                 retrieval={"instruction_refusal": True, "elapsed_ms": 0},
             )
+        safety_question = bool(SAFETY_QUESTION.search(query))
+        lookup_query = query
+        if safety_question:
+            lookup_query = LOOKUP_FILLER.sub(" ", SAFETY_QUESTION.sub(" ", query))
         expansion_failed = False
         if expand_query:
             try:
@@ -119,6 +132,8 @@ class RagService:
                 expansion_failed = True
         else:
             queries = [query]
+        if safety_question and lookup_query.strip():
+            queries = [*queries, " ".join(lookup_query.split())]
         expansion_ms = round((time.perf_counter() - started) * 1000, 1)
         repository = MedicineRepository(get_readonly_supabase_client())
         embeddings = await asyncio.gather(
@@ -178,10 +193,10 @@ class RagService:
             default=0,
         )
         exact_named_match = any(
-            _exact_named_source_match(query, row) for row in sparse_results
+            _exact_named_source_match(lookup_query, row) for row in dense_results + sparse_results
         )
-        if not sparse_results or (
-            not DOMAIN_MARKER.search(query) and best_overlap < 2 and not exact_named_match
+        if not exact_named_match and (
+            not sparse_results or (not DOMAIN_MARKER.search(query) and best_overlap < 2)
         ):
             return RetrievalResult(
                 answer="No matching source record was found. This does not establish whether "
@@ -210,7 +225,16 @@ class RagService:
                 first,
                 *[s for s in reranked_sources if s["source_id"] != first["source_id"]],
             ]
-        selected = select_source(query, reranked_sources)
+        candidates = reranked_sources
+        if safety_question:
+            candidates = [
+                source for source in result.sources
+                if _exact_named_source_match(
+                    lookup_query,
+                    {**source["metadata"], **source, "canonical_text": source["content"]},
+                )
+            ]
+        selected = select_source(lookup_query, candidates)
         result.sources = [selected] if selected else []
         rerank_ms = round((time.perf_counter() - rerank_started) * 1000, 1)
         result.sources = [self._public_source(source) for source in result.sources]
@@ -218,6 +242,11 @@ class RagService:
             result.sources = []
         synthesis = await self.synthesizer.synthesize(query, result.sources)
         result.answer = synthesis.answer
+        if safety_question:
+            result.answer = (
+                "I can look up source records. A pharmacist or doctor can help assess "
+                "whether a medicine is safe for you. " + result.answer
+            )
         result.retrieval["expanded_queries"] = queries
         result.retrieval["dense_queries"] = len(embeddings)
         result.retrieval["expanded"] = len(queries) > 1
